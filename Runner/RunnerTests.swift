@@ -30,6 +30,7 @@ final class RunnerTests: XCTestCase {
         let server = try Server(port: port, token: token) { req in
             MainActor.assumeIsolated { phone.handle(req) }
         }
+        server.busy = { Phone.busySeconds }
         server.onFail = { msg in
             NSLog("runner: %@", msg)
             DispatchQueue.main.async { phone.stopped = true }
@@ -182,7 +183,26 @@ final class Phone {
         return true
     }
 
+    // ana iş parçacığı bir istekte ne zamandan beri meşgul. /status bunu ana iş parçacığına
+    // uğramadan okur; Agent'ın bekçisi uzun takılmayı (ör. Siri penceresi) böyle fark eder
+    private nonisolated static let busyLock = NSLock()
+    private nonisolated(unsafe) static var busyStart: Date?
+    nonisolated static var busySeconds: Double {
+        busyLock.withLock { busyStart.map { Date().timeIntervalSince($0) } ?? 0 }
+    }
+
+    // iOS 27.3: Siri kendi penceresini uygulamaların üstünde açıyor. o açıkken xctest öğe ağacını
+    // okumaya çalışırsa takılıyor, bu yüzden bu süre boyunca öğeleri okumuyoruz
+    private var siriUntil = Date.distantPast
+    private var siriOpen: Bool { Date() < siriUntil }
+
     func handle(_ req: Server.Request) -> Server.Response {
+        Self.busyLock.withLock { Self.busyStart = Date() }
+        defer { Self.busyLock.withLock { Self.busyStart = nil } }
+        return route(req)
+    }
+
+    private func route(_ req: Server.Request) -> Server.Response {
         Phone.lastIssue = nil
         switch (req.method, req.path) {
         case ("GET", "/look"):
@@ -221,6 +241,7 @@ final class Phone {
     // MARK: look
 
     private func look() -> Server.Response {
+        if siriOpen { return siriLook() }
         let (app, id) = foreground()
 
         // shrink to points so image pixels == tap coordinates
@@ -252,6 +273,25 @@ final class Phone {
             "height": screen.height,
             "image": jpeg.base64EncodedString(),
             "elements": elements,
+        ])
+    }
+
+    // Siri penceresi açıkken: yalnız ekran görüntüsü, öğe ağacına ve öndeki uygulamaya dokunmadan
+    private func siriLook() -> Server.Response {
+        let shot = XCUIScreen.main.screenshot().image
+        if shot.size.width > 1, shot.size.height > 1 { screen = shot.size }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let img = UIGraphicsImageRenderer(size: screen, format: format).image { _ in
+            shot.draw(in: CGRect(origin: .zero, size: screen))
+        }
+        let jpeg = img.jpegData(compressionQuality: 0.6) ?? Data()
+        return .json([
+            "app": "com.apple.siri",
+            "width": screen.width,
+            "height": screen.height,
+            "image": jpeg.base64EncodedString(),
+            "elements": "(Siri penceresi açık: öğeler okunmadı, yalnız görüntü var. Siri'nin cevabını görüntüden oku; düğmeye koordinatla dokunulabilir.)",
         ])
     }
 
@@ -401,7 +441,8 @@ final class Phone {
 
     private func act(_ a: [String: Any]) -> Server.Response {
         let action = a["action"] as? String ?? ""
-        let (app, _) = foreground()
+        // Siri penceresi açıkken öndeki uygulamayı sormak da takılabilir; dokunuşlar ekran koordinatıyla zaten çalışır
+        let (app, _) = siriOpen ? (springboard, "com.apple.springboard") : foreground()
         // springboard covers the whole screen. the app in front doesn't on an ipad, where it can
         // sit in a window away from 0,0, and coords from the screenshot are whole-screen
         let origin = springboard.coordinate(withNormalizedOffset: .zero)
@@ -465,7 +506,14 @@ final class Phone {
         case "siri":
             // Siri'ye yazılı komut: çoğu iş uygulamayı öne açmadan yapılır, yalnız Siri penceresi görünür
             guard !text.isEmpty, text.count <= 300 else { return bad("siri needs text, up to 300 characters") }
-            XCUIDevice.shared.siriService.activate(voiceRecognitionText: text)
+            // iOS 27.3'te bu çağrı Siri penceresi açıkken geri dönmeyebiliyor ve ana iş parçacığını
+            // (dolayısıyla tüm köprüyü) kilitliyordu. ayrı iş parçacığında çağır, bekleme süresi dolunca devam et
+            nonisolated(unsafe) let siri = XCUIDevice.shared.siriService
+            Thread.detachNewThread {
+                siri.activate(voiceRecognitionText: text)
+            }
+            siriUntil = Date().addingTimeInterval(seconds(4) + 20)
+            // Siri cevaplayana kadar ana döngü dönsün
             RunLoop.current.run(until: Date().addingTimeInterval(seconds(4)))
             current = nil
         default:

@@ -49,6 +49,8 @@ final class Server {
     private let handle: (Request) -> Response
     private var open = 0
     var onFail: ((String) -> Void)?
+    // ana iş parçacığının şu anki istekte kaç saniyedir meşgul olduğu (/status'ta döner)
+    var busy: (() -> Double)?
 
     init(port: UInt16, token: String, handle: @escaping (Request) -> Response) throws {
         let params = NWParameters.tcp
@@ -123,7 +125,7 @@ final class Server {
         }
         // answered right here so a slow /act on main can't make the app think we're gone
         if req.path == "/status" {
-            return send(conn, .json(["ok": true]))
+            return send(conn, .json(["ok": true, "busy": busy?() ?? 0]))
         }
         DispatchQueue.main.async {
             let res = self.handle(req)

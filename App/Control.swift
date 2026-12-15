@@ -74,6 +74,14 @@ enum Runner {
     static func alive() async -> Bool {
         (try? await call("/status", timeout: 1.5))?["ok"] as? Bool == true
     }
+
+    // bekçi için: cevap veriyor VE ana iş parçacığı bir istekte 45 sn'den uzun takılı değil.
+    // (/status ana iş parçacığına uğramadan cevaplandığı için donmuş Runner da "yaşıyor" görünüyordu.)
+    // 45 sn: VPS zaten 40 sn'de vazgeçiyor, daha uzun süren hiçbir iş kimseye ulaşmaz
+    static func healthy() async -> Bool {
+        guard let r = try? await call("/status", timeout: 1.5), r["ok"] as? Bool == true else { return false }
+        return ((r["busy"] as? NSNumber)?.doubleValue ?? 0) <= 45
+    }
 }
 
 @Observable @MainActor

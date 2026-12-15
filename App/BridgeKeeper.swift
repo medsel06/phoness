@@ -95,7 +95,7 @@ final class BridgeKeeper {
                 failures = 0
                 nextRestart = .distantPast
             }
-            if await Runner.alive() {
+            if await Runner.healthy() {
                 misses = 0
                 failures = 0
                 let reply = try? await Runner.call("/bridge/status", timeout: 3)
