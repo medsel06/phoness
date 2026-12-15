@@ -312,4 +312,128 @@ enum Arsiv {
         kilit.lock(); defer { kilit.unlock() }
         return silme
     }
+
+    // MARK: dışa aktarma — fotoğraf/videonun ASLINI (iCloud'daysa indirerek) Belgeler/aktar'a yazar.
+    // Bilgisayar dosyayı kabloyla alır, boyutu ".tamam" dosyasındakiyle karşılaştırır ve dosyayı siler;
+    // ".tamam" işareti kalır, böylece yeniden başlatınca aynı öğe tekrar indirilmez. Telefonda hiçbir şeyi silmez.
+
+    nonisolated(unsafe) private static var aktar: [String: Any] = ["durum": "yok"]
+    nonisolated(unsafe) private static var aktarCalisiyor = false
+    nonisolated(unsafe) private static var aktarDurIstendi = false
+
+    private static var aktarKlasor: URL {
+        let u = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("aktar", isDirectory: true)
+        try? FileManager.default.createDirectory(at: u, withIntermediateDirectories: true)
+        return u
+    }
+
+    private static func aktarKoy(_ yeni: [String: Any]) {
+        kilit.lock()
+        for (k, v) in yeni { aktar[k] = v }
+        kilit.unlock()
+    }
+
+    static func aktarBaslat(_ v: [String: Any]) throws -> [String: Any] {
+        try izinVar()
+        var kimlikler = v["kimlikler"] as? [String] ?? []
+        if kimlikler.isEmpty {
+            let yol = klasor.appendingPathComponent("aktarilacak.json")
+            guard let veri = try? Data(contentsOf: yol),
+                  let liste = (try? JSONSerialization.jsonObject(with: veri)) as? [String], !liste.isEmpty else {
+                throw Sorun(kod: 404, mesaj: "aktarilacak.json yok ya da boş")
+            }
+            kimlikler = liste
+        }
+        kilit.lock()
+        if aktarCalisiyor {
+            kilit.unlock()
+            return aktarDurumu()
+        }
+        aktarCalisiyor = true
+        aktarDurIstendi = false
+        aktar = ["durum": "çalışıyor", "toplam": kimlikler.count, "tamam": 0, "atlanan": 0, "hata": 0,
+                 "bayt": 0, "baslangic": EkransizIs.iso(Date())]
+        kilit.unlock()
+        let is_ = Thread { aktarCalis(kimlikler) }
+        is_.qualityOfService = .utility
+        is_.start()
+        return aktarDurumu()
+    }
+
+    static func aktarDur() -> [String: Any] {
+        kilit.lock(); aktarDurIstendi = true; kilit.unlock()
+        return aktarDurumu()
+    }
+
+    static func aktarDurumu() -> [String: Any] {
+        kilit.lock(); defer { kilit.unlock() }
+        var d = aktar
+        d["calisiyor"] = aktarCalisiyor
+        return d
+    }
+
+    private static func guvenliAd(_ s: String) -> String {
+        String(s.map { $0.isLetter || $0.isNumber || $0 == "-" || $0 == "." || $0 == "_" ? $0 : "_" })
+    }
+
+    private static func aktarCalis(_ kimlikler: [String]) {
+        defer {
+            kilit.lock()
+            aktarCalisiyor = false
+            if (aktar["durum"] as? String) == "çalışıyor" { aktar["durum"] = aktarDurIstendi ? "durduruldu" : "bitti" }
+            aktar["bitis"] = EkransizIs.iso(Date())
+            kilit.unlock()
+        }
+        var harita: [String: PHAsset] = [:]
+        PHAsset.fetchAssets(withLocalIdentifiers: kimlikler, options: nil).enumerateObjects { a, _, _ in
+            harita[a.localIdentifier] = a
+        }
+        var tamam = 0, atlanan = 0, hata = 0
+        var bayt: Int64 = 0
+        var hatalar: [[String: String]] = []
+        let fm = FileManager.default
+        for k in kimlikler {
+            kilit.lock(); let dur = aktarDurIstendi; kilit.unlock()
+            if dur { break }
+            guard let a = harita[k] else {
+                hata += 1; hatalar.append(["k": k, "h": "öğe bulunamadı"])
+                aktarKoy(["hata": hata, "hatalar": Array(hatalar.suffix(50))])
+                continue
+            }
+            let kaynaklar = PHAssetResource.assetResources(for: a)
+            let tur: PHAssetResourceType = a.mediaType == .video ? .video : .photo
+            guard let r = kaynaklar.first(where: { $0.type == tur }) ?? kaynaklar.first else {
+                hata += 1; hatalar.append(["k": k, "h": "dosya kaynağı yok"])
+                aktarKoy(["hata": hata, "hatalar": Array(hatalar.suffix(50))])
+                continue
+            }
+            let ad = guvenliAd(k) + "__" + guvenliAd(r.originalFilename)
+            let hedef = aktarKlasor.appendingPathComponent(ad)
+            let isaret = aktarKlasor.appendingPathComponent(ad + ".tamam")
+            if fm.fileExists(atPath: isaret.path) { atlanan += 1; aktarKoy(["atlanan": atlanan]); continue }
+            try? fm.removeItem(at: hedef)
+            aktarKoy(["simdiki": r.originalFilename])
+            let secenek = PHAssetResourceRequestOptions()
+            secenek.isNetworkAccessAllowed = true
+            let bekle = DispatchSemaphore(value: 0)
+            var hataMetni: String?
+            PHAssetResourceManager.default().writeData(for: r, toFile: hedef, options: secenek) { err in
+                hataMetni = err?.localizedDescription
+                bekle.signal()
+            }
+            if bekle.wait(timeout: .now() + 3600) == .timedOut {
+                hata += 1; hatalar.append(["k": k, "h": "1 saatte inmedi"])
+            } else if let h = hataMetni {
+                hata += 1; hatalar.append(["k": k, "h": h])
+                try? fm.removeItem(at: hedef)
+            } else {
+                let boy = ((try? fm.attributesOfItem(atPath: hedef.path))?[.size] as? NSNumber)?.int64Value ?? 0
+                try? Data(String(boy).utf8).write(to: isaret)
+                tamam += 1
+                bayt += boy
+            }
+            aktarKoy(["tamam": tamam, "hata": hata, "bayt": bayt, "hatalar": Array(hatalar.suffix(50))])
+        }
+    }
 }
