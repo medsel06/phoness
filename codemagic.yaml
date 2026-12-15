@@ -73,6 +73,20 @@ workflows:
       - name: IPA paketle
         script: |
           P=build/Build/Products/Debug-iphoneos
+          # Xcode 27 build-for-testing'de XCTest cercevelerini xctrunner'a koymuyor; elle koy.
+          PLAT=$(xcrun --sdk iphoneos --show-sdk-platform-path)/Developer
+          FW="$P/Runner-Runner.app/Frameworks"
+          mkdir -p "$FW"
+          for f in XCTest Testing XCTestCore XCUIAutomation XCTAutomationSupport XCUnit XCTestSupport; do
+            [ -d "$FW/$f.framework" ] && continue
+            src=$(ls -d "$PLAT/Library/Frameworks/$f.framework" "$PLAT/Library/PrivateFrameworks/$f.framework" 2>/dev/null | head -1)
+            [ -n "$src" ] && cp -R "$src" "$FW/" || echo "UYARI: $f.framework bulunamadi"
+          done
+          for l in libXCTestSwiftSupport.dylib; do
+            [ -f "$FW/$l" ] || cp "$PLAT/usr/lib/$l" "$FW/" || echo "UYARI: $l bulunamadi"
+          done
+          ls "$FW"
+          [ -d "$FW/XCTest.framework" ] && [ -d "$FW/XCUIAutomation.framework" ] || { echo "HATA: XCTest cerceveleri eksik"; exit 1; }
           mkdir -p out
           for app in Agent Runner-Runner; do
             rm -rf Payload && mkdir Payload
