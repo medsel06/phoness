@@ -57,7 +57,10 @@ targets:
         NSAlarmKitUsageDescription: "Claude'un isteğinizle alarm ve sayaç kurması için."
         NSCalendarsFullAccessUsageDescription: "Claude'un isteğinizle takvim etkinliklerini okuması ve eklemesi için."
         NSContactsUsageDescription: "Claude'un isteğinizle kişi ve numara araması için (yalnız okuma)."
-        NSPhotoLibraryUsageDescription: "Claude'un isteğinizle son fotoğraflarınıza bakması için (yalnız okuma)."
+        NSPhotoLibraryUsageDescription: "Claude'un isteğinizle fotoğraflarınıza bakması, belgeleri ayırması ve onayınızla silmesi için."
+        # arsiv dosyalarini (envanter/yazi) bilgisayar kabloyla alabilsin
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
         # only browsed when remotepairingd isn't on its usual port
         NSBonjourServices: [_remotepairing._tcp]
     settings:
